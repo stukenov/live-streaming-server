@@ -1,33 +1,36 @@
 name: Dependabot auto-merge
 
+# Merges a Dependabot pull request as soon as CI passes on its head commit.
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, labeled]
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
 
 permissions:
   contents: write
   pull-requests: write
 
 jobs:
-  auto-merge:
-    if: github.actor == 'dependabot[bot]'
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
-      - name: Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v3
-
-      - name: Approve pull request
-        if: ${{ steps.metadata.outputs.is-security-update == 'true' || contains(steps.metadata.outputs.update-type, 'version-update:semver-minor') || contains(steps.metadata.outputs.update-type, 'version-update:semver-patch') }}
-        uses: peter-evans/approve-pull-request@v6
-        with:
-          pull-request-number: ${{ github.event.pull_request.number }}
-
-      - name: Enable auto-merge
-        if: ${{ steps.metadata.outputs.is-security-update == 'true' || contains(steps.metadata.outputs.update-type, 'version-update:semver-minor') || contains(steps.metadata.outputs.update-type, 'version-update:semver-patch') }}
-        uses: peter-evans/enable-pull-request-automerge@v3
-        with:
-          pull-request-number: ${{ github.event.pull_request.number }}
-          merge-method: squash
-
-
+      - name: Merge the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          number=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state open \
+            --json number,headRefOid,author \
+            --jq '.[] | select(.headRefOid == env.HEAD_SHA and .author.login == "app/dependabot") | .number')
+          if [ -z "$number" ]; then
+            echo "No open Dependabot pull request at $HEAD_SHA"
+            exit 0
+          fi
+          gh pr merge "$number" --repo "$REPO" --squash --match-head-commit "$HEAD_SHA"
